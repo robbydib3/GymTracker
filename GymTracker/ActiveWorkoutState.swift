@@ -2,6 +2,7 @@
 // Hello I'm Claude
 import ActivityKit
 import Foundation
+import UIKit
 import Observation
 import SwiftData
 import UserNotifications
@@ -76,6 +77,7 @@ final class ActiveWorkoutState {
     func completeSet(exIndex: Int, setIndex: Int) {
         exercises[exIndex].sets[setIndex].isDone = true
         AudioManager.shared.setDone()
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         let rest          = exercises[exIndex].restSeconds
         restTimerSeconds  = rest
         let end           = Date().addingTimeInterval(Double(rest))
