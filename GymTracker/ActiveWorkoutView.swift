@@ -105,6 +105,12 @@ struct ActiveWorkoutView: View {
         }
         .onAppear  { UIApplication.shared.isIdleTimerDisabled = true  }
         .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
+            state.elapsedSeconds = Int(Date().timeIntervalSince(state.startedAt))
+            if let end = state.timerEndDate, end <= Date() {
+                state.dismissTimer()
+            }
+        }
     }
 
     // MARK: - Converter
@@ -359,6 +365,9 @@ private struct SetRow: View {
     let onComplete: () -> Void
     let onDelete: () -> Void
 
+    @State private var weightText = ""
+    @State private var repsText   = ""
+
     var body: some View {
         HStack(spacing: 6) {
             // Completion circle
@@ -388,7 +397,7 @@ private struct SetRow: View {
                 .foregroundStyle(Color.textMuted)
 
             // Weight
-            TextField("0", value: $set.weight, format: .number)
+            TextField("0", text: $weightText)
                 .keyboardType(.decimalPad)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity)
@@ -398,9 +407,12 @@ private struct SetRow: View {
                 .clipShape(RoundedRectangle(cornerRadius: 6))
                 .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.inputBorder, lineWidth: 1))
                 .disabled(set.isDone)
+                .onChange(of: weightText) { _, newVal in
+                    if let v = Double(newVal) { set.weight = v }
+                }
 
             // Reps
-            TextField("0", value: $set.reps, format: .number)
+            TextField("0", text: $repsText)
                 .keyboardType(.numberPad)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity)
@@ -410,6 +422,9 @@ private struct SetRow: View {
                 .clipShape(RoundedRectangle(cornerRadius: 6))
                 .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.inputBorder, lineWidth: 1))
                 .disabled(set.isDone)
+                .onChange(of: repsText) { _, newVal in
+                    if let v = Int(newVal) { set.reps = v }
+                }
 
             // Delete
             Button(action: onDelete) {
@@ -420,6 +435,10 @@ private struct SetRow: View {
             .frame(width: 24)
             .opacity(canDelete ? 1 : 0.25)
             .disabled(!canDelete)
+        }
+        .onAppear {
+            weightText = set.weight == 0 ? "" : String(format: "%g", set.weight)
+            repsText   = set.reps == 0   ? "" : "\(set.reps)"
         }
     }
 }

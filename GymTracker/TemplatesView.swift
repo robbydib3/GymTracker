@@ -193,9 +193,19 @@ struct TemplateEditorView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss)      private var dismiss
 
-    @State private var name:      String
-    @State private var exercises: [EditableExercise]
-    @State private var showPicker = false
+    @State private var name:            String
+    @State private var exercises:       [EditableExercise]
+    @State private var showPicker       = false
+    @State private var showCancelAlert  = false
+
+    private var hasUnsavedChanges: Bool {
+        if let t = template {
+            let originalIds = t.sortedExercises.map(\.exerciseId)
+            return name != t.name || exercises.map(\.exerciseId) != originalIds
+        } else {
+            return !name.trimmingCharacters(in: .whitespaces).isEmpty || !exercises.isEmpty
+        }
+    }
 
     init(
         template: WorkoutTemplate?,
@@ -254,10 +264,23 @@ struct TemplateEditorView: View {
             }
             .navigationTitle(template == nil ? "New Template" : "Edit Template")
             .navigationBarTitleDisplayMode(.inline)
+            .interactiveDismissDisabled(hasUnsavedChanges)
+            .alert("Discard Changes?", isPresented: $showCancelAlert) {
+                Button("Discard", role: .destructive) { dismiss() }
+                Button("Keep Editing", role: .cancel) { }
+            } message: {
+                Text("Your unsaved changes will be lost.")
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                        .foregroundStyle(Color.textSecondary)
+                    Button("Cancel") {
+                        if hasUnsavedChanges {
+                            showCancelAlert = true
+                        } else {
+                            dismiss()
+                        }
+                    }
+                    .foregroundStyle(Color.textSecondary)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(template == nil ? "Create" : "Save") { save() }
