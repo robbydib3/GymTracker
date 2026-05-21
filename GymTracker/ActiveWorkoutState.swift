@@ -172,13 +172,14 @@ final class ActiveWorkoutState {
     // MARK: - Notifications
 
     private func scheduleTimerNotification(at endDate: Date) {
-        let content       = UNMutableNotificationContent()
-        content.title     = "Rest Complete"
-        content.body      = "Time to start your next set!"
-        content.sound     = .default
-        let delay         = max(1, endDate.timeIntervalSinceNow)
-        let trigger       = UNTimeIntervalNotificationTrigger(timeInterval: delay, repeats: false)
-        let request       = UNNotificationRequest(identifier: "rest-timer", content: content, trigger: trigger)
+        let content                  = UNMutableNotificationContent()
+        content.title                = "Rest Complete"
+        content.body                 = "Time to start your next set!"
+        content.sound                = .default
+        content.interruptionLevel    = .timeSensitive
+        let delay                    = max(1, endDate.timeIntervalSinceNow)
+        let trigger                  = UNTimeIntervalNotificationTrigger(timeInterval: delay, repeats: false)
+        let request                  = UNNotificationRequest(identifier: "rest-timer", content: content, trigger: trigger)
         UNUserNotificationCenter.current().add(request)
     }
 
@@ -191,6 +192,8 @@ final class ActiveWorkoutState {
 
     func adjustTimerEndDate(_ newEndDate: Date) {
         timerEndDate = newEndDate
+        cancelTimerNotification()
+        scheduleTimerNotification(at: newEndDate)
         if #available(iOS 16.2, *) {
             updateLiveActivity(endDate: newEndDate, totalSeconds: restTimerSeconds ?? 60)
         }
@@ -237,7 +240,8 @@ final class ActiveWorkoutState {
 
     private func startElapsedTimer() {
         elapsedTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            self?.elapsedSeconds += 1
+            guard let self else { return }
+            self.elapsedSeconds = Int(Date().timeIntervalSince(self.startedAt))
         }
     }
 }

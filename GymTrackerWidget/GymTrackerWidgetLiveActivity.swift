@@ -31,11 +31,21 @@ struct RestTimerLiveActivity: Widget {
                     }
                 }
                 DynamicIslandExpandedRegion(.trailing) {
-                    Text(context.state.endDate, style: .timer)
-                        .font(.system(size: 22, weight: .heavy, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(gymOrange)
-                        .multilineTextAlignment(.trailing)
+                    let endDate = context.state.endDate
+                    TimelineView(.explicit([.distantPast, endDate])) { ctx in
+                        if ctx.date >= endDate {
+                            Text("Done!")
+                                .font(.system(size: 22, weight: .heavy, design: .rounded))
+                                .foregroundStyle(gymOrange)
+                                .multilineTextAlignment(.trailing)
+                        } else {
+                            Text(endDate, style: .timer)
+                                .font(.system(size: 22, weight: .heavy, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundStyle(gymOrange)
+                                .multilineTextAlignment(.trailing)
+                        }
+                    }
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     HStack {
@@ -53,11 +63,21 @@ struct RestTimerLiveActivity: Widget {
                     .foregroundStyle(gymOrange)
                     .font(.system(size: 12, weight: .bold))
             } compactTrailing: {
-                Text(context.state.endDate, style: .timer)
-                    .font(.system(size: 13, weight: .heavy, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(gymOrange)
-                    .frame(minWidth: 36)
+                let endDate = context.state.endDate
+                TimelineView(.explicit([.distantPast, endDate])) { ctx in
+                    if ctx.date >= endDate {
+                        Text("Done!")
+                            .font(.system(size: 13, weight: .heavy, design: .rounded))
+                            .foregroundStyle(gymOrange)
+                            .frame(minWidth: 36)
+                    } else {
+                        Text(endDate, style: .timer)
+                            .font(.system(size: 13, weight: .heavy, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(gymOrange)
+                            .frame(minWidth: 36)
+                    }
+                }
             } minimal: {
                 Image(systemName: "timer")
                     .foregroundStyle(gymOrange)
@@ -107,12 +127,22 @@ private struct RestTimerLockScreenView: View {
                         .stroke(gymOrange, style: StrokeStyle(lineWidth: 5, lineCap: .round))
                         .rotationEffect(.degrees(-90))
                 }
-                Text(endDate, style: .timer)
-                    .font(.system(size: 24, weight: .heavy, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(.white)
-                    .minimumScaleFactor(0.6)
-                    .multilineTextAlignment(.center)
+                TimelineView(.explicit([.distantPast, endDate])) { ctx in
+                    if ctx.date >= endDate {
+                        Text("Done!")
+                            .font(.system(size: 24, weight: .heavy, design: .rounded))
+                            .foregroundStyle(gymOrange)
+                            .minimumScaleFactor(0.6)
+                            .multilineTextAlignment(.center)
+                    } else {
+                        Text(endDate, style: .timer)
+                            .font(.system(size: 24, weight: .heavy, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(.white)
+                            .minimumScaleFactor(0.6)
+                            .multilineTextAlignment(.center)
+                    }
+                }
             }
             .frame(width: 80, height: 80)
         }
