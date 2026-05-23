@@ -125,3 +125,83 @@ Added a dismissal check to `ActiveWorkoutView`'s existing `UIApplication.willEnt
 
 **Behavior after fix:**
 - Same scenario → tap notification → overlay dismisses immediately on foreground entry, toast shows, workout view returns to normal
+
+---
+
+## 2026-05-23
+
+### Feature: Previous Workout Stats in Active Workout
+
+**Files changed:** `GymTracker/ActiveWorkoutState.swift`, `GymTracker/ContentView.swift`, `GymTracker/ActiveWorkoutView.swift`
+
+**Problem:**
+The `PREV` column in each set row always showed a hardcoded `"—"` placeholder. The UI layout was already designed to display the previous session's weight and reps per set, but no historical data was ever fetched or passed to the active workout — the column was purely decorative.
+
+**Fix:**
+Added `previousWeight: Double?` and `previousReps: Int?` fields to `ActiveSet`. Updated `ActiveWorkoutState.init` to accept `[WorkoutLog]` and build a per-exercise lookup of the most recent logged sets (iterating logs newest-first, taking the first match per exercise ID). Added a `@Query` for `WorkoutLog` in `ContentView` and passed the result into `ActiveWorkoutState.init` when starting a workout. Updated `SetRow` to display `"<weight>×<reps>"` (e.g. `"80×10"`) when previous data exists, or `"—"` when the exercise has never been logged.
+
+**Behavior before fix:**
+- Start any workout → PREV column shows `"—"` for every set regardless of history
+
+**Behavior after fix:**
+- Start a workout after completing a previous session → PREV column shows the last logged weight and reps for each set (e.g. `"80×10"`, `"82.5×8"`)
+- Exercises with no prior log still show `"—"`
+- Alternative/swap exercises each look up their own history independently
+
+---
+
+### Feature: Alternative Exercises (Swipeable Cards in Active Workout)
+
+**Files changed:** `GymTracker/Models.swift`, `GymTracker/TemplatesView.swift`, `GymTracker/ActiveWorkoutState.swift`, `GymTracker/ActiveWorkoutView.swift`, `GymTracker/ContentView.swift`
+
+**Problem:**
+Each template exercise mapped to exactly one exercise — if the machine you wanted was taken, you had to abandon the workout or rebuild it from scratch. There was no way to pre-configure fallback exercises or switch mid-workout without losing tracked sets.
+
+**Fix:**
+Added a full alternative-exercise system: exercises in a template can carry a list of alternative exercises, and the active workout renders each primary+alternatives group as a horizontally-swipeable card stack.
+
+*Data model (`Models.swift`):*
+Added `alternatives: [String] = []` to `TemplateExercise`. The `[String]` attribute is additive with a default value so existing stores load without a `SchemaMigrationPlan`.
+
+*Template editor (`TemplatesView.swift`):*
+Extended `EditableExercise` with `var alternatives: [String]`. Each `EditableExerciseCard` now shows an "Alternatives" section: existing alts appear as dismissible chips and a "+ Add Alternative" button opens `ExercisePickerView` configured to exclude the primary exercise and any already-chosen alts. `hasUnsavedChanges` now compares alternatives arrays alongside name and exercise list. Init/save plumbing copies alternatives to and from the `TemplateExercise` model.
+
+*Active workout state (`ActiveWorkoutState.swift`):*
+Introduced `ActiveExerciseVariant` (a variant-scoped sibling of the old flat exercise) and reshaped `ActiveExercise` to hold `[ActiveExerciseVariant]` plus a `currentVariantIndex`. Each variant gets an independent clone of the primary's set targets at workout-start, so set progress is tracked separately per alternative. All mutating actions (`completeSet`, `uncompleteSet`, `addSet`, `deleteSet`, `updateWeight`, `updateReps`, `updateNotes`) now accept a `variantIndex` parameter. `buildLog()` iterates over all variants and emits one `LogExercise` per variant that has at least one done set, so mid-workout swaps appear as adjacent log entries with correct attribution. `doneSets`/`totalSets`/`progress` sum across all variants.
+
+*Active workout UI (`ActiveWorkoutView.swift`):*
+`ExerciseCard` was rewritten to use a `TabView` in `.page` style bound to `exercise.currentVariantIndex`. Each tab renders the variant's header, set rows, "+ Add Set", and notes. When an exercise has alternatives, the card header shows page-dot indicators and a stack-badge button; tapping the badge opens a `.confirmationDialog` listing all variant names for direct jump navigation. The TabView uses a fixed frame derived from the largest variant's set count so it lays out correctly inside `LazyVStack`. The exercise picker's `exclude` list was expanded to cover all variant IDs across all exercises so already-present alternatives can't be added again mid-workout.
+
+*Content view (`ContentView.swift`):*
+Updated `finishWorkout` to read the primary variant (index 0) when syncing notes back to the template, since `ActiveExercise` no longer has a flat `exerciseId`/`notes` field.
+
+**Behavior before fix:**
+- Template editor: one exercise per slot, no way to pre-set fallbacks
+- Active workout: no way to swap exercises; one card per exercise with no swipe affordance
+
+**Behavior after fix:**
+- Template editor: each exercise card shows an "Alternatives" section with dismissible chips and "+ Add Alternative"; alternatives persist when the template is saved
+- Active workout: exercises with alternatives render as swipeable pages; page dots and a stack badge appear in the header; tapping the badge opens an action sheet for direct selection
+- Each alternative tracks its own set completion independently; swiping to an alt shows a fresh set list
+- Finishing a workout logs all work done — primary and alternative sets each appear as separate, correctly-attributed entries in the workout log
+- Exercises without alternatives render identically to before (no page dots, no swipe affordance)
+
+---
+
+### Feature: Uncheck Completed Sets and Edit Weight/Reps After Completion
+
+**Files changed:** `GymTracker/ActiveWorkoutState.swift`, `GymTracker/ActiveWorkoutView.swift`
+
+**Problem:**
+Once a set was marked done, the completion circle was disabled (could not be re-tapped) and both the weight and reps fields were also disabled. To correct an entry the user had to uncheck, edit, then recheck — re-triggering the rest timer and sound on every correction.
+
+**Fix:**
+Added `uncompleteSet(exIndex:variantIndex:setIndex:)` to `ActiveWorkoutState` which flips `isDone` back to `false` with no side effects (no sound, no timer). The completion circle button now toggles: tapping a done set calls `uncompleteSet`, tapping an undone set calls `completeSet` as before. Removed `.disabled(set.isDone)` from both the weight and reps TextFields so they are always editable regardless of completion state — the green styling remains as a visual indicator that the set is checked.
+
+**Behavior before fix:**
+- Mark set done → weight/reps fields lock; circle can't be re-tapped
+- To fix a mistake: uncheck → edit → recheck (rest timer and sound fire again on recheck)
+
+**Behavior after fix:**
+- Mark set done → weight/reps fields remain editable; tap green circle to uncheck with no sound or timer
+- Edit weight or reps directly on a completed set without touching the completion state

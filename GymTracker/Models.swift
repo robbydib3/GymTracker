@@ -39,17 +39,25 @@ final class TemplateExercise {
     var restSeconds: Int
     var notes: String
     var sortIndex: Int
+    var alternatives: [String] = []
 
     @Relationship(deleteRule: .cascade, inverse: \TemplateSet.exercise)
     var sets: [TemplateSet] = []
 
     var template: WorkoutTemplate?
 
-    init(exerciseId: String, restSeconds: Int = 90, notes: String = "", sortIndex: Int = 0) {
+    init(
+        exerciseId: String,
+        restSeconds: Int = 90,
+        notes: String = "",
+        sortIndex: Int = 0,
+        alternatives: [String] = []
+    ) {
         self.exerciseId = exerciseId
         self.restSeconds = restSeconds
         self.notes = notes
         self.sortIndex = sortIndex
+        self.alternatives = alternatives
     }
 
     var sortedSets: [TemplateSet] {

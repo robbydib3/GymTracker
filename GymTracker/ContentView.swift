@@ -7,6 +7,7 @@ import Charts
 struct ContentView: View {
     @Environment(\.modelContext) private var modelContext
     @Query private var customExercises: [CustomExercise]
+    @Query(sort: \WorkoutLog.startedAt) private var logs: [WorkoutLog]
     @State private var activeWorkout: ActiveWorkoutState? = nil
     @State private var selectedTab = 0
 
@@ -49,15 +50,16 @@ struct ContentView: View {
     }
 
     private func startWorkout(_ template: WorkoutTemplate) {
-        activeWorkout = ActiveWorkoutState(template: template)
+        activeWorkout = ActiveWorkoutState(template: template, logs: logs)
     }
 
     private func finishWorkout(_ workout: ActiveWorkoutState) {
-        // Sync exercise notes back to the template for next session
+        // Sync primary-variant notes back to the template for next session
         for ex in workout.exercises {
+            guard let primary = ex.variants.first else { continue }
             workout.template.exercises
-                .first { $0.exerciseId == ex.exerciseId }
-                .map   { $0.notes = ex.notes }
+                .first { $0.exerciseId == primary.exerciseId }
+                .map   { $0.notes = primary.notes }
         }
         let log = workout.buildLog()
         modelContext.insert(log)

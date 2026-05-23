@@ -15,6 +15,7 @@ struct EditableExercise: Identifiable {
     var restSeconds  = 90
     var notes        = ""
     var sets:       [EditableSet]
+    var alternatives: [String] = []
 }
 
 // MARK: - Templates List
@@ -200,8 +201,11 @@ struct TemplateEditorView: View {
 
     private var hasUnsavedChanges: Bool {
         if let t = template {
-            let originalIds = t.sortedExercises.map(\.exerciseId)
-            return name != t.name || exercises.map(\.exerciseId) != originalIds
+            let originalIds  = t.sortedExercises.map(\.exerciseId)
+            let originalAlts = t.sortedExercises.map(\.alternatives)
+            return name != t.name
+                || exercises.map(\.exerciseId)   != originalIds
+                || exercises.map(\.alternatives) != originalAlts
         } else {
             return !name.trimmingCharacters(in: .whitespaces).isEmpty || !exercises.isEmpty
         }
@@ -220,12 +224,13 @@ struct TemplateEditorView: View {
         _name      = State(initialValue: template?.name ?? "")
         _exercises = State(initialValue: template?.sortedExercises.map { te in
             EditableExercise(
-                exerciseId:  te.exerciseId,
-                restSeconds: te.restSeconds,
-                notes:       te.notes,
-                sets:        te.sortedSets.map { ts in
+                exerciseId:   te.exerciseId,
+                restSeconds:  te.restSeconds,
+                notes:        te.notes,
+                sets:         te.sortedSets.map { ts in
                     EditableSet(targetWeight: ts.targetWeight, targetReps: ts.targetReps)
-                }
+                },
+                alternatives: te.alternatives
             )
         } ?? [])
     }
@@ -240,9 +245,13 @@ struct TemplateEditorView: View {
                         GymTextField(label: "Template Name", placeholder: "e.g. Push Day A", text: $name)
 
                         ForEach($exercises) { $ex in
-                            EditableExerciseCard(exercise: $ex, unit: unit, onRemove: {
-                                exercises.removeAll { $0.id == ex.id }
-                            })
+                            EditableExerciseCard(
+                                exercise:        $ex,
+                                unit:            unit,
+                                customExercises: customExercises,
+                                onAddCustom:     onAddCustom,
+                                onRemove:        { exercises.removeAll { $0.id == ex.id } }
+                            )
                         }
 
                         Button { showPicker = true } label: {
@@ -323,10 +332,11 @@ struct TemplateEditorView: View {
 
         for (i, editEx) in exercises.enumerated() {
             let te = TemplateExercise(
-                exerciseId:  editEx.exerciseId,
-                restSeconds: editEx.restSeconds,
-                notes:       editEx.notes,
-                sortIndex:   i
+                exerciseId:   editEx.exerciseId,
+                restSeconds:  editEx.restSeconds,
+                notes:        editEx.notes,
+                sortIndex:    i,
+                alternatives: editEx.alternatives
             )
             modelContext.insert(te)
             t.exercises.append(te)
@@ -351,8 +361,12 @@ struct TemplateEditorView: View {
 
 private struct EditableExerciseCard: View {
     @Binding var exercise: EditableExercise
-    let unit:     String
-    let onRemove: () -> Void
+    let unit:            String
+    let customExercises: [ExerciseInfo]
+    let onAddCustom:     (String, String) -> ExerciseInfo
+    let onRemove:        () -> Void
+
+    @State private var showAltPicker = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -391,6 +405,8 @@ private struct EditableExerciseCard: View {
                     .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.inputBorder, lineWidth: 1))
                     .foregroundStyle(Color.textPrimary)
             }
+
+            alternativesSection
 
             // Set column headers
             HStack(spacing: 6) {
@@ -470,6 +486,71 @@ private struct EditableExerciseCard: View {
         }
         .padding(14)
         .cardStyle()
+        .sheet(isPresented: $showAltPicker) {
+            ExercisePickerView(
+                customExercises: customExercises,
+                exclude:         [exercise.exerciseId] + exercise.alternatives,
+                onSelect: { info in
+                    exercise.alternatives.append(info.id)
+                },
+                onAddCustom: { name, cat in
+                    let info = onAddCustom(name, cat)
+                    exercise.alternatives.append(info.id)
+                }
+            )
+        }
+    }
+
+    private var alternativesSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 4) {
+                Image(systemName: "rectangle.stack")
+                    .font(.caption2)
+                Text("Alternatives")
+                    .font(.caption.weight(.semibold))
+                    .textCase(.uppercase)
+                    .tracking(0.8)
+            }
+            .foregroundStyle(Color.textSecondary)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(exercise.alternatives, id: \.self) { altId in
+                        HStack(spacing: 4) {
+                            Text(ExerciseData.name(for: altId))
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Color.textPrimary)
+                            Button {
+                                exercise.alternatives.removeAll { $0 == altId }
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .foregroundStyle(Color.destructiveRed)
+                            }
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(Color.inputBackground)
+                        .clipShape(Capsule())
+                        .overlay(Capsule().stroke(Color.inputBorder, lineWidth: 1))
+                    }
+
+                    Button { showAltPicker = true } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "plus")
+                            Text("Add Alternative")
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.gymOrange)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .overlay(
+                            Capsule().stroke(Color.gymOrange, style: StrokeStyle(lineWidth: 1, dash: [4]))
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
