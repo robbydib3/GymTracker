@@ -14,17 +14,33 @@ struct ActiveSet: Identifiable {
     var weight: Double
     var reps:   Int
     var isDone  = false
+    var previousWeight: Double? = nil
+    var previousReps:   Int?    = nil
+}
+
+struct ActiveExerciseVariant: Identifiable {
+    var id           = UUID()
+    var exerciseId:    String
+    var exerciseName:  String
+    var sets:         [ActiveSet]
+    var notes:         String = ""
+
+    var allDone: Bool { !sets.isEmpty && sets.allSatisfy(\.isDone) }
+    var hasAnyDone: Bool { sets.contains(where: \.isDone) }
 }
 
 struct ActiveExercise: Identifiable {
     var id           = UUID()
-    var exerciseId:    String
-    var exerciseName:  String
     var restSeconds:   Int
-    var notes:         String
-    var sets:         [ActiveSet]
+    var variants:     [ActiveExerciseVariant]
+    var currentVariantIndex: Int = 0
 
-    var allDone: Bool { sets.allSatisfy(\.isDone) }
+    var current: ActiveExerciseVariant {
+        get { variants[currentVariantIndex] }
+        set { variants[currentVariantIndex] = newValue }
+    }
+
+    var allDone: Bool { variants.contains(where: \.allDone) }
 }
 
 // MARK: - Observable state
@@ -50,32 +66,63 @@ final class ActiveWorkoutState {
 
     // MARK: Init
 
-    init(template: WorkoutTemplate) {
-        self.template  = template
-        self.exercises = template.sortedExercises.map { te in
-            ActiveExercise(
-                exerciseId:   te.exerciseId,
-                exerciseName: ExerciseData.name(for: te.exerciseId),
-                restSeconds:  te.restSeconds,
-                notes:        te.notes,
-                sets:         te.sortedSets.map { ts in
-                    ActiveSet(weight: ts.targetWeight, reps: ts.targetReps)
+    init(template: WorkoutTemplate, logs: [WorkoutLog] = []) {
+        self.template = template
+
+        // Build lookup: exerciseId → sets from the most-recent log containing it
+        var prevSets: [String: [LogSet]] = [:]
+        for log in logs.reversed() {
+            for ex in log.exercises {
+                if prevSets[ex.exerciseId] == nil {
+                    prevSets[ex.exerciseId] = ex.sortedSets
                 }
-            )
+            }
+        }
+
+        self.exercises = template.sortedExercises.map { te in
+            let templateSets = te.sortedSets
+            let allIds = [te.exerciseId] + te.alternatives
+            let variants = allIds.enumerated().map { idx, id in
+                let prior = prevSets[id] ?? []
+                let variantSets = templateSets.enumerated().map { setIdx, ts in
+                    let prev = prior.indices.contains(setIdx) ? prior[setIdx] : nil
+                    return ActiveSet(
+                        weight:         ts.targetWeight,
+                        reps:           ts.targetReps,
+                        previousWeight: prev?.weight,
+                        previousReps:   prev?.reps
+                    )
+                }
+                return ActiveExerciseVariant(
+                    exerciseId:   id,
+                    exerciseName: ExerciseData.name(for: id),
+                    sets:         variantSets,
+                    notes:        idx == 0 ? te.notes : ""
+                )
+            }
+            return ActiveExercise(restSeconds: te.restSeconds, variants: variants)
         }
         startElapsedTimer()
     }
 
     // MARK: - Computed
 
-    var doneSets:  Int    { exercises.flatMap(\.sets).filter(\.isDone).count }
-    var totalSets: Int    { exercises.flatMap(\.sets).count }
-    var progress:  Double { totalSets > 0 ? Double(doneSets) / Double(totalSets) : 0 }
+    var doneSets:  Int {
+        exercises.flatMap(\.variants).flatMap(\.sets).filter(\.isDone).count
+    }
+    var totalSets: Int {
+        exercises.map { $0.current.sets.count }.reduce(0, +)
+    }
+    var progress:  Double { totalSets > 0 ? min(1.0, Double(doneSets) / Double(totalSets)) : 0 }
 
     // MARK: - Set actions
 
-    func completeSet(exIndex: Int, setIndex: Int) {
-        exercises[exIndex].sets[setIndex].isDone = true
+    func uncompleteSet(exIndex: Int, variantIndex: Int, setIndex: Int) {
+        exercises[exIndex].variants[variantIndex].sets[setIndex].isDone = false
+    }
+
+    func completeSet(exIndex: Int, variantIndex: Int, setIndex: Int) {
+        exercises[exIndex].variants[variantIndex].sets[setIndex].isDone = true
         AudioManager.shared.setDone()
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         let rest          = exercises[exIndex].restSeconds
@@ -85,41 +132,45 @@ final class ActiveWorkoutState {
         isTimerMinimized  = false
         scheduleTimerNotification(at: end)
         if #available(iOS 16.2, *) {
-            startLiveActivity(exerciseName: exercises[exIndex].exerciseName, endDate: end, totalSeconds: rest)
+            let name = exercises[exIndex].variants[variantIndex].exerciseName
+            startLiveActivity(exerciseName: name, endDate: end, totalSeconds: rest)
         }
     }
 
-    func updateWeight(exIndex: Int, setIndex: Int, to value: Double) {
-        exercises[exIndex].sets[setIndex].weight = value
+    func updateWeight(exIndex: Int, variantIndex: Int, setIndex: Int, to value: Double) {
+        exercises[exIndex].variants[variantIndex].sets[setIndex].weight = value
     }
 
-    func updateReps(exIndex: Int, setIndex: Int, to value: Int) {
-        exercises[exIndex].sets[setIndex].reps = value
+    func updateReps(exIndex: Int, variantIndex: Int, setIndex: Int, to value: Int) {
+        exercises[exIndex].variants[variantIndex].sets[setIndex].reps = value
     }
 
-    func addSet(exIndex: Int) {
-        let last = exercises[exIndex].sets.last
-        exercises[exIndex].sets.append(
+    func addSet(exIndex: Int, variantIndex: Int) {
+        let last = exercises[exIndex].variants[variantIndex].sets.last
+        exercises[exIndex].variants[variantIndex].sets.append(
             ActiveSet(weight: last?.weight ?? 0, reps: last?.reps ?? 10)
         )
     }
 
-    func deleteSet(exIndex: Int, setIndex: Int) {
-        guard exercises[exIndex].sets.count > 1 else { return }
-        exercises[exIndex].sets.remove(at: setIndex)
+    func deleteSet(exIndex: Int, variantIndex: Int, setIndex: Int) {
+        guard exercises[exIndex].variants[variantIndex].sets.count > 1 else { return }
+        exercises[exIndex].variants[variantIndex].sets.remove(at: setIndex)
     }
 
-    func updateNotes(exIndex: Int, to value: String) {
-        exercises[exIndex].notes = value
+    func updateNotes(exIndex: Int, variantIndex: Int, to value: String) {
+        exercises[exIndex].variants[variantIndex].notes = value
     }
 
     func addExercise(_ info: ExerciseInfo) {
         exercises.append(ActiveExercise(
-            exerciseId:   info.id,
-            exerciseName: info.name,
-            restSeconds:  90,
-            notes:        "",
-            sets:         [ActiveSet(weight: 0, reps: 10)]
+            restSeconds: 90,
+            variants:    [
+                ActiveExerciseVariant(
+                    exerciseId:   info.id,
+                    exerciseName: info.name,
+                    sets:         [ActiveSet(weight: 0, reps: 10)]
+                )
+            ]
         ))
     }
 
@@ -149,20 +200,24 @@ final class ActiveWorkoutState {
             durationSeconds: elapsedSeconds
         )
 
-        for (i, ex) in exercises.enumerated() {
-            let completedSets = ex.sets.filter(\.isDone)
-            guard !completedSets.isEmpty else { continue }
+        var sortIndex = 0
+        for ex in exercises {
+            for variant in ex.variants {
+                let completedSets = variant.sets.filter(\.isDone)
+                guard !completedSets.isEmpty else { continue }
 
-            let logEx = LogExercise(
-                exerciseId:   ex.exerciseId,
-                exerciseName: ex.exerciseName,
-                notes:        ex.notes,
-                sortIndex:    i
-            )
-            log.exercises.append(logEx)
+                let logEx = LogExercise(
+                    exerciseId:   variant.exerciseId,
+                    exerciseName: variant.exerciseName,
+                    notes:        variant.notes,
+                    sortIndex:    sortIndex
+                )
+                log.exercises.append(logEx)
+                sortIndex += 1
 
-            for (j, s) in completedSets.enumerated() {
-                logEx.sets.append(LogSet(weight: s.weight, reps: s.reps, sortIndex: j))
+                for (j, s) in completedSets.enumerated() {
+                    logEx.sets.append(LogSet(weight: s.weight, reps: s.reps, sortIndex: j))
+                }
             }
         }
 

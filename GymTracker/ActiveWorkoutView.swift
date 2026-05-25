@@ -27,11 +27,12 @@ struct ActiveWorkoutView: View {
                     LazyVStack(spacing: 12) {
                         ForEach(state.exercises.indices, id: \.self) { i in
                             ExerciseCard(
-                                exercise:      $state.exercises[i],
-                                unit:          unit,
-                                onCompleteSet: { j in state.completeSet(exIndex: i, setIndex: j) },
-                                onAddSet:      {    state.addSet(exIndex: i) },
-                                onDeleteSet:   { j in state.deleteSet(exIndex: i, setIndex: j) }
+                                exercise:        $state.exercises[i],
+                                unit:            unit,
+                                onCompleteSet:   { vi, j in state.completeSet(exIndex: i, variantIndex: vi, setIndex: j) },
+                                onUncompleteSet: { vi, j in state.uncompleteSet(exIndex: i, variantIndex: vi, setIndex: j) },
+                                onAddSet:        { vi    in state.addSet(exIndex: i, variantIndex: vi) },
+                                onDeleteSet:     { vi, j in state.deleteSet(exIndex: i, variantIndex: vi, setIndex: j) }
                             )
                         }
 
@@ -85,7 +86,7 @@ struct ActiveWorkoutView: View {
         .sheet(isPresented: $state.showExercisePicker) {
             ExercisePickerView(
                 customExercises: customExercises.map(\.asExerciseInfo),
-                exclude:         state.exercises.map(\.exerciseId),
+                exclude:         state.exercises.flatMap { $0.variants.map(\.exerciseId) },
                 onSelect: { info in
                     state.addExercise(info)
                 },
@@ -253,35 +254,92 @@ struct ActiveWorkoutView: View {
 private struct ExerciseCard: View {
     @Binding var exercise: ActiveExercise
     let unit: String
-    let onCompleteSet: (Int) -> Void
-    let onAddSet: () -> Void
-    let onDeleteSet: (Int) -> Void
+    let onCompleteSet:   (Int, Int) -> Void   // (variantIndex, setIndex)
+    let onUncompleteSet: (Int, Int) -> Void   // (variantIndex, setIndex)
+    let onAddSet:        (Int) -> Void        // (variantIndex)
+    let onDeleteSet:     (Int, Int) -> Void   // (variantIndex, setIndex)
+
+    @State private var showSwapSheet = false
+
+    private var hasAlternatives: Bool { exercise.variants.count > 1 }
 
     var body: some View {
         VStack(spacing: 0) {
-            // Exercise header
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(exercise.exerciseName)
-                        .fontWeight(.bold)
-                        .foregroundStyle(Color.textPrimary)
-                    Text("\(ExerciseData.info(for: exercise.exerciseId)?.category ?? "") · Rest \(exercise.restSeconds)s")
-                        .font(.caption)
-                        .foregroundStyle(Color.textSecondary)
-                }
-                Spacer()
-                if exercise.allDone {
-                    Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(Color.completedGreen)
-                        .font(.title3)
-                }
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
-            .background(exercise.allDone ? Color.completedBg : Color.cardBackground)
-
+            header
             Divider().background(Color.cardBorder)
 
+            TabView(selection: $exercise.currentVariantIndex) {
+                ForEach(exercise.variants.indices, id: \.self) { vi in
+                    variantBody(variantIndex: vi)
+                        .tag(vi)
+                }
+            }
+            .tabViewStyle(.page(indexDisplayMode: .never))
+            .frame(height: cardHeight)
+        }
+        .cardStyle(highlighted: exercise.allDone)
+        .confirmationDialog(
+            "Swap exercise",
+            isPresented: $showSwapSheet,
+            titleVisibility: .visible
+        ) {
+            ForEach(exercise.variants.indices, id: \.self) { i in
+                Button(exercise.variants[i].exerciseName) {
+                    withAnimation { exercise.currentVariantIndex = i }
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        }
+    }
+
+    private var header: some View {
+        let variant = exercise.current
+        return HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(variant.exerciseName)
+                    .fontWeight(.bold)
+                    .foregroundStyle(Color.textPrimary)
+                Text("\(ExerciseData.info(for: variant.exerciseId)?.category ?? "") · Rest \(exercise.restSeconds)s")
+                    .font(.caption)
+                    .foregroundStyle(Color.textSecondary)
+            }
+            Spacer()
+            if hasAlternatives {
+                pageDots
+                Button { showSwapSheet = true } label: {
+                    Image(systemName: "rectangle.stack")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Color.gymOrange)
+                        .padding(7)
+                        .background(Color.inputBackground)
+                        .clipShape(Circle())
+                }
+                .accessibilityLabel("Swap exercise")
+            }
+            if exercise.allDone {
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundStyle(Color.completedGreen)
+                    .font(.title3)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .background(exercise.allDone ? Color.completedBg : Color.cardBackground)
+    }
+
+    private var pageDots: some View {
+        HStack(spacing: 4) {
+            ForEach(exercise.variants.indices, id: \.self) { i in
+                Circle()
+                    .fill(i == exercise.currentVariantIndex ? Color.gymOrange : Color.textMuted.opacity(0.35))
+                    .frame(width: 6, height: 6)
+            }
+        }
+        .animation(.easeInOut(duration: 0.15), value: exercise.currentVariantIndex)
+    }
+
+    private func variantBody(variantIndex: Int) -> some View {
+        VStack(spacing: 0) {
             // Set column headers
             HStack(spacing: 6) {
                 Text("SET").frame(width: 28)
@@ -295,23 +353,22 @@ private struct ExerciseCard: View {
             .padding(.horizontal, 14)
             .padding(.top, 8)
 
-            // Set rows
             VStack(spacing: 6) {
-                ForEach(exercise.sets.indices, id: \.self) { j in
+                ForEach(exercise.variants[variantIndex].sets.indices, id: \.self) { j in
                     SetRow(
-                        set:       $exercise.sets[j],
-                        setNumber: j + 1,
-                        canDelete: exercise.sets.count > 1,
-                        onComplete: { onCompleteSet(j) },
-                        onDelete:   { onDeleteSet(j) }
+                        set:         $exercise.variants[variantIndex].sets[j],
+                        setNumber:   j + 1,
+                        canDelete:   exercise.variants[variantIndex].sets.count > 1,
+                        onComplete:  { onCompleteSet(variantIndex, j) },
+                        onUncomplete: { onUncompleteSet(variantIndex, j) },
+                        onDelete:    { onDeleteSet(variantIndex, j) }
                     )
                 }
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 6)
 
-            // Add set
-            Button(action: onAddSet) {
+            Button { onAddSet(variantIndex) } label: {
                 Text("+ Add Set")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(Color.textMuted)
@@ -327,24 +384,24 @@ private struct ExerciseCard: View {
             .padding(.horizontal, 14)
             .padding(.bottom, 8)
 
-            // Notes
-            notesField
+            notesField(variantIndex: variantIndex)
                 .padding(.horizontal, 14)
                 .padding(.bottom, 12)
+
+            Spacer(minLength: 0)
         }
-        .cardStyle(highlighted: exercise.allDone)
     }
 
-    private var notesField: some View {
+    private func notesField(variantIndex: Int) -> some View {
         ZStack(alignment: .topLeading) {
-            if exercise.notes.isEmpty {
+            if exercise.variants[variantIndex].notes.isEmpty {
                 Text("Notes — machine settings, cues…")
                     .font(.system(size: 13))
                     .foregroundStyle(Color.textMuted)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 9)
             }
-            TextEditor(text: $exercise.notes)
+            TextEditor(text: $exercise.variants[variantIndex].notes)
                 .font(.system(size: 13))
                 .foregroundStyle(Color.textSecondary)
                 .scrollContentBackground(.hidden)
@@ -354,6 +411,13 @@ private struct ExerciseCard: View {
         .clipShape(RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.cardBorder, lineWidth: 1))
     }
+
+    private var cardHeight: CGFloat {
+        let maxSets = exercise.variants.map { $0.sets.count }.max() ?? 1
+        let setRowHeight: CGFloat = 42
+        let chrome: CGFloat = 32 /* col header */ + 12 + 40 /* add set */ + 100 /* notes */ + 24 /* paddings */
+        return chrome + CGFloat(maxSets) * setRowHeight
+    }
 }
 
 // MARK: - Set Row
@@ -362,16 +426,17 @@ private struct SetRow: View {
     @Binding var set: ActiveSet
     let setNumber: Int
     let canDelete: Bool
-    let onComplete: () -> Void
-    let onDelete: () -> Void
+    let onComplete:   () -> Void
+    let onUncomplete: () -> Void
+    let onDelete:     () -> Void
 
     @State private var weightText = ""
     @State private var repsText   = ""
 
     var body: some View {
         HStack(spacing: 6) {
-            // Completion circle
-            Button(action: { if !set.isDone { onComplete() } }) {
+            // Completion circle — tap to complete; tap again to undo
+            Button(action: { set.isDone ? onUncomplete() : onComplete() }) {
                 ZStack {
                     Circle()
                         .strokeBorder(set.isDone ? Color.completedGreen : Color.inputBorder, lineWidth: 2)
@@ -388,13 +453,18 @@ private struct SetRow: View {
                 }
             }
             .frame(width: 28, height: 28)
-            .disabled(set.isDone)
 
-            // Previous weight placeholder
-            Text("—")
-                .frame(maxWidth: .infinity)
-                .font(.caption)
-                .foregroundStyle(Color.textMuted)
+            // Previous workout stats
+            Group {
+                if let pw = set.previousWeight, let pr = set.previousReps {
+                    Text("\(String(format: "%g", pw))×\(pr)")
+                } else {
+                    Text("—")
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .font(.caption)
+            .foregroundStyle(Color.textMuted)
 
             // Weight
             TextField("0", text: $weightText)
@@ -406,7 +476,6 @@ private struct SetRow: View {
                 .foregroundStyle(set.isDone ? Color.completedGreen : Color.textPrimary)
                 .clipShape(RoundedRectangle(cornerRadius: 6))
                 .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.inputBorder, lineWidth: 1))
-                .disabled(set.isDone)
                 .onChange(of: weightText) { _, newVal in
                     if let v = Double(newVal) { set.weight = v }
                 }
@@ -421,7 +490,6 @@ private struct SetRow: View {
                 .foregroundStyle(set.isDone ? Color.completedGreen : Color.textPrimary)
                 .clipShape(RoundedRectangle(cornerRadius: 6))
                 .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.inputBorder, lineWidth: 1))
-                .disabled(set.isDone)
                 .onChange(of: repsText) { _, newVal in
                     if let v = Int(newVal) { set.reps = v }
                 }
