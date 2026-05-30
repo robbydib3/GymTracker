@@ -205,3 +205,73 @@ Added `uncompleteSet(exIndex:variantIndex:setIndex:)` to `ActiveWorkoutState` wh
 **Behavior after fix:**
 - Mark set done → weight/reps fields remain editable; tap green circle to uncheck with no sound or timer
 - Edit weight or reps directly on a completed set without touching the completion state
+
+---
+
+## 2026-05-30
+
+### Feature: Edit Per-Exercise Rest Timer During an Active Workout
+
+**Files changed:** `GymTracker/ActiveWorkoutState.swift`, `GymTracker/ActiveWorkoutView.swift`
+
+**Problem:**
+During a live workout, each exercise card showed its rest duration as static text (`Rest 90s`). The only mid-workout control was the `±15s` buttons in `RestTimerView`, which nudge the *currently-running* countdown but never change the exercise's stored `restSeconds`. So there was no way to change an exercise's default rest once a session was underway, and exercises added mid-workout were hardcoded to 90s with no way to set them. (Editing rest per exercise was only possible up-front in the template editor.)
+
+**Fix:**
+- *State (`ActiveWorkoutState.swift`):* Added `timerExerciseId: UUID?` to record which exercise owns the active countdown (set in `completeSet`, cleared in `dismissTimer`). Added `updateRestSeconds(exIndex:to:)` which clamps the value to 15…600s (step 15), writes it to the exercise, and — if that exercise's timer is live — shifts the running countdown by the same delta through the existing `adjustTimerEndDate(_:)`, keeping the local notification and Live Activity in sync.
+- *UI (`ActiveWorkoutView.swift`):* `ExerciseCard` gained an `onRestChange: (Int) -> Void` callback wired to `state.updateRestSeconds`. The `Rest 90s` text in the card header is now a tappable orange button (timer + chevron icons) that opens a `.popover` containing a new private `RestStepper` view with `−15s` / `+15s` buttons (disabled at the 15s/600s bounds) and a live `Fmt.duration` readout. Because `exercise` is an `@Binding`, the label and popover update instantly.
+
+**Behavior before fix:**
+- Active workout: rest shown as static `Rest 90s`; no way to change an exercise's default rest mid-session
+- Exercises added during a workout were stuck at 90s rest
+
+**Behavior after fix:**
+- Tap `Rest 90s` on any exercise card → popover with `−15s` / `+15s` steppers; value clamps at 15s and 600s
+- Changing rest while that exercise's timer is counting down shifts the live countdown (and its notification / Live Activity) to match
+- Changing a different exercise's rest leaves a running timer untouched
+- Exercises added mid-workout are now editable via the same popover
+
+---
+
+### Feature: Minimize an Active Workout to a Mini-Bar (Without Cancelling)
+
+**Files changed:** `GymTracker/ContentView.swift`, `GymTracker/ActiveWorkoutView.swift`
+
+**Problem:**
+The active workout was all-or-nothing: `ContentView` rendered *either* the full-screen `ActiveWorkoutView` *or* the tab bar — they were mutually exclusive. While a workout was running there was no way to peek at Home, Templates, History, or Settings without discarding the session.
+
+**Fix:**
+- *Presentation (`ContentView.swift`):* The `TabView` is now always mounted. The full `ActiveWorkoutView` is presented on top via `.fullScreenCover` (its native vertical slide reads as up = open / down = minimize). A new `MiniWorkoutBar` is pinned above the tab bar with `.safeAreaInset(edge: .bottom)` whenever a workout is active but not expanded. Added `showFullWorkout` state; `startWorkout` opens the cover, `finishWorkout`/discard dismiss it and clear the workout, and an `onMinimize` closure just dismisses the cover while keeping the workout alive. The workout's `ActiveWorkoutState` (and its elapsed `Timer`) lives in `ContentView` `@State`, so minimizing is purely a presentation change — nothing is torn down.
+- *Mini-bar (`ContentView.swift`):* `MiniWorkoutBar` shows the template name + live elapsed time, tappable anywhere to re-expand. When a rest timer is running it swaps the elapsed line for a live rest countdown (`TimelineView(.periodic)`), and calls the idempotent `state.dismissTimer()` when the countdown hits 0 so a stale `0:00` isn't shown on re-expand.
+- *Minimize affordances (`ActiveWorkoutView.swift`):* Added an `onMinimize` closure, a grab-handle capsule at the top, a chevron-down minimize button in the header, and a downward drag-to-minimize gesture scoped to the header (which sits above the scroll view, so it doesn't fight scrolling).
+
+**Behavior before fix:**
+- Starting a workout took over the whole screen; the only way back to the tabs was to finish or discard
+
+**Behavior after fix:**
+- Swipe down on the header (or tap the chevron-down button) → workout collapses to a mini-bar above the tab bar
+- All tabs are usable while minimized; the mini-bar persists across tabs and keeps counting elapsed time live
+- Tap the mini-bar → re-expands the exact same workout with all sets/state intact
+- A running rest timer shows its live countdown in the mini-bar; notifications / Live Activity continue as before
+
+---
+
+### Improvement: Easy Keyboard Dismissal (Active Workout + Template Editor)
+
+**Files changed:** `GymTracker/Extensions.swift`, `GymTracker/ActiveWorkoutView.swift`, `GymTracker/TemplatesView.swift`
+
+**Problem:**
+The weight and reps fields use `.decimalPad` / `.numberPad` keyboards, which have no Return/Done key. There was no way to dismiss the keyboard short of tapping another field or doing a large swipe-down — which had also started conflicting with the new minimize gesture. The same numeric-keypad fields in the template editor (rest, weight, reps) had the identical problem.
+
+**Fix:**
+- *Helper (`Extensions.swift`):* Added a `UIApplication.endEditing()` helper (resigns first responder) and a reusable `.keyboardDoneButton()` view modifier that adds a **Done** button on a `ToolbarItemGroup(placement: .keyboard)` bar directly above the keyboard.
+- *Active workout (`ActiveWorkoutView.swift`):* Applied `.keyboardDoneButton()` to the view root so the Done bar appears for every field (reps, weight, notes, kg↔lb converter), and added `.scrollDismissesKeyboard(.immediately)` to the workout scroll view so a small scroll flick also dismisses the keyboard.
+- *Template editor (`TemplatesView.swift`):* Applied the same `.keyboardDoneButton()` and `.scrollDismissesKeyboard(.immediately)` to `TemplateEditorView`, covering its rest / weight / reps fields.
+
+**Behavior before fix:**
+- Enter a rep count → keyboard stays up with no obvious way to close it; required a long swipe to collapse
+
+**Behavior after fix:**
+- A **Done** button sits above the keyboard — one tap dismisses it (active workout *and* template editor)
+- Any scroll of the list dismisses the keyboard immediately
+- No more accidental workout-minimize when trying to close the keyboard

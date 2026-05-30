@@ -56,6 +56,7 @@ final class ActiveWorkoutState {
     var elapsedSeconds    = 0
     var restTimerSeconds: Int?   // non-nil while rest timer is showing
     var timerEndDate:     Date?  // absolute end time; source of truth for background-safe countdown
+    var timerExerciseId:  UUID?  // exercise whose rest timer is currently showing
     var isTimerMinimized  = false
     var showToast         = false
     private var _currentActivity: AnyObject?  // type-erased Activity<RestTimerAttributes>
@@ -129,6 +130,7 @@ final class ActiveWorkoutState {
         restTimerSeconds  = rest
         let end           = Date().addingTimeInterval(Double(rest))
         timerEndDate      = end
+        timerExerciseId   = exercises[exIndex].id
         isTimerMinimized  = false
         scheduleTimerNotification(at: end)
         if #available(iOS 16.2, *) {
@@ -174,11 +176,26 @@ final class ActiveWorkoutState {
         ))
     }
 
+    /// Change an exercise's rest duration mid-workout (step 15s, clamped 15…600s).
+    /// If the live countdown belongs to this exercise, shift it by the same delta.
+    func updateRestSeconds(exIndex: Int, to newValue: Int) {
+        let clamped = max(15, min(600, newValue))
+        let old = exercises[exIndex].restSeconds
+        guard clamped != old else { return }
+        exercises[exIndex].restSeconds = clamped
+
+        guard timerExerciseId == exercises[exIndex].id,
+              let end = timerEndDate, let total = restTimerSeconds else { return }
+        restTimerSeconds = max(1, total + (clamped - old))
+        adjustTimerEndDate(end.addingTimeInterval(Double(clamped - old)))
+    }
+
     func dismissTimer() {
         cancelTimerNotification()
         if #available(iOS 16.2, *) { endLiveActivity() }
         restTimerSeconds = nil
         timerEndDate     = nil
+        timerExerciseId  = nil
         isTimerMinimized = false
         showToast        = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in

@@ -270,7 +270,9 @@ struct TemplateEditorView: View {
                     }
                     .padding()
                 }
+                .scrollDismissesKeyboard(.immediately)
             }
+            .keyboardDoneButton()
             .navigationTitle(template == nil ? "New Template" : "Edit Template")
             .navigationBarTitleDisplayMode(.inline)
             .interactiveDismissDisabled(hasUnsavedChanges)

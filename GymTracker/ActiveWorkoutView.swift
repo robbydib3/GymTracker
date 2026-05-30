@@ -5,6 +5,7 @@ struct ActiveWorkoutView: View {
     @Bindable var state: ActiveWorkoutState
     let onFinish: () -> Void
     let onDiscard: () -> Void
+    let onMinimize: () -> Void
 
     @Environment(\.modelContext) private var modelContext
     @Query private var customExercises: [CustomExercise]
@@ -20,6 +21,7 @@ struct ActiveWorkoutView: View {
             Color.appBackground.ignoresSafeArea()
 
             VStack(spacing: 0) {
+                grabHandle
                 header
                 progressBar
                 converterBar
@@ -32,7 +34,8 @@ struct ActiveWorkoutView: View {
                                 onCompleteSet:   { vi, j in state.completeSet(exIndex: i, variantIndex: vi, setIndex: j) },
                                 onUncompleteSet: { vi, j in state.uncompleteSet(exIndex: i, variantIndex: vi, setIndex: j) },
                                 onAddSet:        { vi    in state.addSet(exIndex: i, variantIndex: vi) },
-                                onDeleteSet:     { vi, j in state.deleteSet(exIndex: i, variantIndex: vi, setIndex: j) }
+                                onDeleteSet:     { vi, j in state.deleteSet(exIndex: i, variantIndex: vi, setIndex: j) },
+                                onRestChange:    { sec   in state.updateRestSeconds(exIndex: i, to: sec) }
                             )
                         }
 
@@ -50,6 +53,7 @@ struct ActiveWorkoutView: View {
                     .padding()
                     .padding(.bottom, 20)
                 }
+                .scrollDismissesKeyboard(.immediately)
             }
 
             // Toast
@@ -104,6 +108,7 @@ struct ActiveWorkoutView: View {
         } message: {
             Text("All progress for this session will be lost.")
         }
+        .keyboardDoneButton()
         .onAppear  { UIApplication.shared.isIdleTimerDisabled = true  }
         .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
@@ -176,8 +181,40 @@ struct ActiveWorkoutView: View {
 
     // MARK: - Header
 
+    private var grabHandle: some View {
+        Capsule()
+            .fill(Color.textMuted.opacity(0.4))
+            .frame(width: 40, height: 5)
+            .padding(.top, 8)
+            .padding(.bottom, 2)
+            .frame(maxWidth: .infinity)
+            .background(Color.cardBackground)
+            .contentShape(Rectangle())
+            .gesture(minimizeDrag)
+            .accessibilityLabel("Minimize workout")
+    }
+
+    private var minimizeDrag: some Gesture {
+        DragGesture(minimumDistance: 20)
+            .onEnded { v in
+                if v.translation.height > 60, v.translation.height > abs(v.translation.width) {
+                    onMinimize()
+                }
+            }
+    }
+
     private var header: some View {
         HStack(alignment: .center) {
+            Button(action: onMinimize) {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(Color.textSecondary)
+                    .padding(8)
+                    .background(Color.inputBackground)
+                    .clipShape(Circle())
+            }
+            .accessibilityLabel("Minimize workout")
+
             VStack(alignment: .leading, spacing: 2) {
                 Text(state.template.name)
                     .fontWeight(.heavy)
@@ -212,6 +249,8 @@ struct ActiveWorkoutView: View {
         .overlay(alignment: .bottom) {
             Divider().background(Color.cardBorder)
         }
+        .contentShape(Rectangle())
+        .gesture(minimizeDrag)
     }
 
     private var progressBar: some View {
@@ -258,8 +297,10 @@ private struct ExerciseCard: View {
     let onUncompleteSet: (Int, Int) -> Void   // (variantIndex, setIndex)
     let onAddSet:        (Int) -> Void        // (variantIndex)
     let onDeleteSet:     (Int, Int) -> Void   // (variantIndex, setIndex)
+    let onRestChange:    (Int) -> Void        // new rest seconds
 
     @State private var showSwapSheet = false
+    @State private var showRestEditor = false
 
     private var hasAlternatives: Bool { exercise.variants.count > 1 }
 
@@ -299,9 +340,25 @@ private struct ExerciseCard: View {
                 Text(variant.exerciseName)
                     .fontWeight(.bold)
                     .foregroundStyle(Color.textPrimary)
-                Text("\(ExerciseData.info(for: variant.exerciseId)?.category ?? "") · Rest \(exercise.restSeconds)s")
-                    .font(.caption)
-                    .foregroundStyle(Color.textSecondary)
+                HStack(spacing: 4) {
+                    Text(ExerciseData.info(for: variant.exerciseId)?.category ?? "")
+                    Text("·")
+                    Button { showRestEditor = true } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "timer")
+                            Text("Rest \(exercise.restSeconds)s")
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 8, weight: .bold))
+                        }
+                        .foregroundStyle(Color.gymOrange)
+                    }
+                    .popover(isPresented: $showRestEditor) {
+                        RestStepper(seconds: exercise.restSeconds, onChange: onRestChange)
+                            .presentationCompactAdaptation(.popover)
+                    }
+                }
+                .font(.caption)
+                .foregroundStyle(Color.textSecondary)
             }
             Spacer()
             if hasAlternatives {
@@ -507,6 +564,47 @@ private struct SetRow: View {
         .onAppear {
             weightText = set.weight == 0 ? "" : String(format: "%g", set.weight)
             repsText   = set.reps == 0   ? "" : "\(set.reps)"
+        }
+    }
+}
+
+// MARK: - Rest Stepper
+
+private struct RestStepper: View {
+    let seconds: Int
+    let onChange: (Int) -> Void
+
+    var body: some View {
+        VStack(spacing: 14) {
+            Text("Rest Time")
+                .font(.subheadline.weight(.bold))
+                .foregroundStyle(Color.textPrimary)
+
+            Text(Fmt.duration(seconds))
+                .font(.system(size: 34, weight: .heavy, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(Color.gymOrange)
+
+            HStack(spacing: 12) {
+                stepButton(label: "−15s") { onChange(seconds - 15) }
+                    .disabled(seconds <= 15)
+                stepButton(label: "+15s") { onChange(seconds + 15) }
+                    .disabled(seconds >= 600)
+            }
+        }
+        .padding(20)
+        .frame(width: 240)
+    }
+
+    private func stepButton(label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(label)
+                .fontWeight(.semibold)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 10)
+                .background(Color.inputBackground)
+                .foregroundStyle(Color.textPrimary)
+                .clipShape(RoundedRectangle(cornerRadius: 10))
         }
     }
 }
