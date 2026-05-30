@@ -9,48 +9,41 @@ struct ContentView: View {
     @Query private var customExercises: [CustomExercise]
     @Query(sort: \WorkoutLog.startedAt) private var logs: [WorkoutLog]
     @State private var activeWorkout: ActiveWorkoutState? = nil
+    @State private var showFullWorkout = false
     @State private var selectedTab = 0
 
     var body: some View {
-        Group {
+        TabView(selection: $selectedTab) {
+            Tab("Home",      systemImage: "house.fill",          value: 0) { HomeView(onStart: startWorkout) }
+            Tab("Templates", systemImage: "list.clipboard.fill", value: 1) { TemplatesView(onStart: startWorkout) }
+            Tab("History",   systemImage: "calendar",            value: 2) { HistoryView() }
+            Tab("Progress",  systemImage: "chart.xyaxis.line",   value: 3) { ProgressChartView() }
+            Tab("Settings",  systemImage: "gearshape",           value: 4) { SettingsView() }
+        }
+        .tint(.gymOrange)
+        .tabViewBottomAccessory(isEnabled: activeWorkout != nil && !showFullWorkout) {
             if let workout = activeWorkout {
-                ActiveWorkoutView(
-                    state:     workout,
-                    onFinish:  { finishWorkout(workout) },
-                    onDiscard: { workout.stop(); activeWorkout = nil }
-                )
-                .transition(.opacity)
-            } else {
-                TabView(selection: $selectedTab) {
-                    HomeView(onStart: startWorkout)
-                        .tabItem { Label("Home",      systemImage: "house.fill") }
-                        .tag(0)
-
-                    TemplatesView(onStart: startWorkout)
-                        .tabItem { Label("Templates", systemImage: "list.clipboard.fill") }
-                        .tag(1)
-
-                    HistoryView()
-                        .tabItem { Label("History",   systemImage: "calendar") }
-                        .tag(2)
-
-                    ProgressChartView()
-                        .tabItem { Label("Progress",  systemImage: "chart.xyaxis.line") }
-                        .tag(3)
-
-                    SettingsView()
-                        .tabItem { Label("Settings",  systemImage: "gearshape") }
-                        .tag(4)
+                MiniWorkoutBar(state: workout) {
+                    withAnimation(.easeInOut(duration: 0.25)) { showFullWorkout = true }
                 }
-                .tint(.gymOrange)
             }
         }
-        .animation(.easeInOut(duration: 0.2), value: activeWorkout == nil)
+        .fullScreenCover(isPresented: $showFullWorkout) {
+            if let workout = activeWorkout {
+                ActiveWorkoutView(
+                    state:      workout,
+                    onFinish:   { finishWorkout(workout) },
+                    onDiscard:  { workout.stop(); activeWorkout = nil; showFullWorkout = false },
+                    onMinimize: { showFullWorkout = false }
+                )
+            }
+        }
         .onAppear { customExercises.forEach { ExerciseData.register($0.asExerciseInfo) } }
     }
 
     private func startWorkout(_ template: WorkoutTemplate) {
         activeWorkout = ActiveWorkoutState(template: template, logs: logs)
+        showFullWorkout = true
     }
 
     private func finishWorkout(_ workout: ActiveWorkoutState) {
@@ -65,8 +58,68 @@ struct ContentView: View {
         modelContext.insert(log)
         try? modelContext.save()
         workout.stop()
+        showFullWorkout = false
         activeWorkout = nil
         selectedTab   = 2   // jump to History
+    }
+}
+
+// MARK: - Minimized Workout Bar
+
+private struct MiniWorkoutBar: View {
+    @Bindable var state: ActiveWorkoutState
+    let onExpand: () -> Void
+
+    var body: some View {
+        Button(action: onExpand) {
+            HStack(spacing: 10) {
+                Image(systemName: "figure.strengthtraining.traditional")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(Color.gymOrange)
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(state.template.name)
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(Color.textPrimary)
+                        .lineLimit(1)
+                    detailLine
+                }
+
+                Spacer(minLength: 8)
+
+                Image(systemName: "chevron.up")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(Color.textMuted)
+            }
+            .padding(.horizontal, 16)
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private var detailLine: some View {
+        if state.timerEndDate != nil {
+            TimelineView(.periodic(from: .now, by: 1)) { _ in
+                let remaining = max(0, Int(state.timerEndDate?.timeIntervalSinceNow ?? 0))
+                HStack(spacing: 4) {
+                    Image(systemName: "timer")
+                    Text("Rest \(Fmt.duration(remaining))")
+                        .monospacedDigit()
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Color.gymOrange)
+                .onChange(of: remaining) { _, newValue in
+                    if newValue == 0 { state.dismissTimer() }
+                }
+            }
+        } else {
+            Text(Fmt.duration(state.elapsedSeconds))
+                .font(.caption)
+                .monospacedDigit()
+                .foregroundStyle(Color.textSecondary)
+        }
     }
 }
 

@@ -158,6 +158,29 @@ struct NumberCell: View {
     }
 }
 
+// MARK: - Keyboard dismissal
+
+extension UIApplication {
+    /// Resigns first responder on whatever is currently focused — dismisses the keyboard.
+    func endEditing() {
+        sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
+}
+
+extension View {
+    /// Adds a "Done" button on a bar above the keyboard so numeric keypads
+    /// (which have no Return key) can be dismissed with a single tap.
+    func keyboardDoneButton() -> some View {
+        toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("Done") { UIApplication.shared.endEditing() }
+                    .fontWeight(.semibold)
+            }
+        }
+    }
+}
+
 // MARK: - Category chip
 
 struct CategoryChip: View {
