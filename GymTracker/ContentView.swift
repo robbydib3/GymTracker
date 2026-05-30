@@ -47,12 +47,28 @@ struct ContentView: View {
     }
 
     private func finishWorkout(_ workout: ActiveWorkoutState) {
-        // Sync primary-variant notes back to the template for next session
         for ex in workout.exercises {
-            guard let primary = ex.variants.first else { continue }
-            workout.template.exercises
-                .first { $0.exerciseId == primary.exerciseId }
-                .map   { $0.notes = primary.notes }
+            guard let primary = ex.variants.first,
+                  let te = workout.template.exercises.first(where: { $0.exerciseId == primary.exerciseId })
+            else { continue }
+
+            // Sync primary-variant notes back to the template for next session
+            te.notes = primary.notes
+
+            // Persist entered weight/reps for any alternative that has no stored
+            // sets yet (i.e. one added mid-workout) so it's remembered next time.
+            for variant in ex.variants.dropFirst() where te.altSetsFor(variant.exerciseId).isEmpty {
+                for (j, s) in variant.sets.enumerated() {
+                    let altSet = TemplateAltSet(
+                        altExerciseId: variant.exerciseId,
+                        targetWeight:  s.weight,
+                        targetReps:    s.reps,
+                        sortIndex:     j
+                    )
+                    modelContext.insert(altSet)
+                    te.altSets.append(altSet)
+                }
+            }
         }
         let log = workout.buildLog()
         modelContext.insert(log)
@@ -137,6 +153,29 @@ struct HomeView: View {
 
     private var profile: UserProfile? { profiles.first }
 
+    // Rotation templates in canonical cycle order.
+    private var rotation: [WorkoutTemplate] {
+        templates.filter(\.isInRotation)
+                 .sorted { ($0.rotationOrder, $0.createdAt) < ($1.rotationOrder, $1.createdAt) }
+    }
+
+    // Templates outside the rotation — still quick-startable, listed below.
+    private var otherTemplates: [WorkoutTemplate] {
+        templates.filter { !$0.isInRotation }
+    }
+
+    // Next template: the one after the most recent rotation workout (wrapping).
+    // Non-rotation workouts are ignored; no rotation history → start of the cycle.
+    private var nextTemplate: WorkoutTemplate? {
+        guard !rotation.isEmpty else { return nil }
+        let rotationIds = Set(rotation.map(\.id))
+        if let lastRotationLog = logs.last(where: { rotationIds.contains($0.templateId) }),
+           let idx = rotation.firstIndex(where: { $0.id == lastRotationLog.templateId }) {
+            return rotation[(idx + 1) % rotation.count]
+        }
+        return rotation.first
+    }
+
     var body: some View {
         NavigationStack {
             ZStack {
@@ -202,36 +241,93 @@ struct HomeView: View {
             .frame(maxWidth: .infinity)
             .padding(.vertical, 40)
         } else {
-            VStack(alignment: .leading, spacing: 8) {
-                sectionHeader("Quick Start")
-                ForEach(templates.prefix(4)) { template in
-                    Button { onStart(template) } label: {
-                        HStack {
-                            Text(template.name)
-                                .fontWeight(.bold)
-                            Spacer()
-                            Text("\(template.exercises.count) exercises")
-                                .font(.caption)
-                                .opacity(0.85)
-                            Image(systemName: "play.fill")
-                                .font(.caption)
+            VStack(alignment: .leading, spacing: 20) {
+                if let next = nextTemplate {
+                    VStack(alignment: .leading, spacing: 8) {
+                        sectionHeader("Next Up")
+                        nextUpCard(next)
+                    }
+                }
+
+                if !rotation.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        sectionHeader("Rotation")
+                        ForEach(rotation) { template in
+                            templateRow(template)
                         }
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 12)
-                        .background(Color.gymOrange)
-                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                    }
+                }
+
+                if !otherTemplates.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        sectionHeader(rotation.isEmpty ? "Quick Start" : "Other Templates")
+                        ForEach(otherTemplates) { template in
+                            templateRow(template)
+                        }
                     }
                 }
             }
         }
     }
 
+    private func nextUpCard(_ template: WorkoutTemplate) -> some View {
+        Button { onStart(template) } label: {
+            HStack(spacing: 14) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(template.name)
+                        .font(.title3.weight(.bold))
+                    Text("\(template.exercises.count) exercises · \(template.totalSetCount) sets")
+                        .font(.caption)
+                        .opacity(0.9)
+                }
+                Spacer()
+                Image(systemName: "play.fill")
+                    .font(.title2)
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 18)
+            .frame(maxWidth: .infinity)
+            .background(Color.gymOrange)
+            .clipShape(RoundedRectangle(cornerRadius: 14))
+        }
+    }
+
+    private func templateRow(_ template: WorkoutTemplate) -> some View {
+        Button { onStart(template) } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(template.name)
+                            .fontWeight(.bold)
+                            .foregroundStyle(Color.textPrimary)
+                        Text("\(template.exercises.count) exercises · \(template.totalSetCount) sets")
+                            .font(.caption)
+                            .foregroundStyle(Color.textSecondary)
+                    }
+                    Spacer()
+                    Image(systemName: "play.fill")
+                        .font(.subheadline)
+                        .foregroundStyle(Color.gymOrange)
+                }
+                if !template.exerciseNames.isEmpty {
+                    Text(template.exerciseNames)
+                        .font(.caption)
+                        .foregroundStyle(Color.textMuted)
+                        .lineLimit(1)
+                }
+            }
+            .padding(12)
+            .cardStyle()
+        }
+        .buttonStyle(.plain)
+    }
+
     // MARK: Recent workouts
 
     @ViewBuilder
     private var recentWorkouts: some View {
-        let recent = logs.suffix(3).reversed() as [WorkoutLog]
+        let recent = logs.suffix(1).reversed() as [WorkoutLog]
         if !recent.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
                 sectionHeader("Recent Workouts")

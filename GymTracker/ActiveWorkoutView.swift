@@ -15,6 +15,9 @@ struct ActiveWorkoutView: View {
     @State private var showConverter      = false
     @State private var converterInput     = ""
     @State private var converterFromKg    = true
+    @State private var addAltTarget: AltTarget?
+
+    private struct AltTarget: Identifiable { let id = UUID(); let exIndex: Int }
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -35,7 +38,8 @@ struct ActiveWorkoutView: View {
                                 onUncompleteSet: { vi, j in state.uncompleteSet(exIndex: i, variantIndex: vi, setIndex: j) },
                                 onAddSet:        { vi    in state.addSet(exIndex: i, variantIndex: vi) },
                                 onDeleteSet:     { vi, j in state.deleteSet(exIndex: i, variantIndex: vi, setIndex: j) },
-                                onRestChange:    { sec   in state.updateRestSeconds(exIndex: i, to: sec) }
+                                onRestChange:    { sec   in state.updateRestSeconds(exIndex: i, to: sec) },
+                                onAddAlternate:  { addAltTarget = AltTarget(exIndex: i) }
                             )
                         }
 
@@ -102,6 +106,22 @@ struct ActiveWorkoutView: View {
                 }
             )
         }
+        // Add-alternate picker sheet (scoped to one exercise)
+        .sheet(item: $addAltTarget) { target in
+            ExercisePickerView(
+                customExercises: customExercises.map(\.asExerciseInfo),
+                exclude:         state.exercises[target.exIndex].variants.map(\.exerciseId),
+                onSelect: { info in
+                    addAlternateAndPersist(exIndex: target.exIndex, info: info)
+                },
+                onAddCustom: { name, category in
+                    let ex = CustomExercise(name: name, category: category)
+                    modelContext.insert(ex)
+                    ExerciseData.register(ex.asExerciseInfo)
+                    addAlternateAndPersist(exIndex: target.exIndex, info: ex.asExerciseInfo)
+                }
+            )
+        }
         .alert("Discard Workout?", isPresented: $showDiscardAlert) {
             Button("Discard", role: .destructive) { onDiscard() }
             Button("Cancel", role: .cancel) {}
@@ -116,6 +136,18 @@ struct ActiveWorkoutView: View {
             if let end = state.timerEndDate, end <= Date() {
                 state.dismissTimer()
             }
+        }
+    }
+
+    // Adds the alternate in-memory (auto-switches) and, when the exercise came
+    // from the template, persists it to that TemplateExercise permanently.
+    private func addAlternateAndPersist(exIndex: Int, info: ExerciseInfo) {
+        let primaryId = state.exercises[exIndex].variants.first?.exerciseId
+        state.addAlternate(exIndex: exIndex, info: info)
+        if let te = state.template.exercises.first(where: { $0.exerciseId == primaryId }),
+           !te.alternatives.contains(info.id) {
+            te.alternatives.append(info.id)
+            try? modelContext.save()
         }
     }
 
@@ -298,6 +330,7 @@ private struct ExerciseCard: View {
     let onAddSet:        (Int) -> Void        // (variantIndex)
     let onDeleteSet:     (Int, Int) -> Void   // (variantIndex, setIndex)
     let onRestChange:    (Int) -> Void        // new rest seconds
+    let onAddAlternate:  () -> Void
 
     @State private var showSwapSheet = false
     @State private var showRestEditor = false
@@ -373,6 +406,15 @@ private struct ExerciseCard: View {
                 }
                 .accessibilityLabel("Swap exercise")
             }
+            Button(action: onAddAlternate) {
+                Image(systemName: "plus.rectangle.on.rectangle")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color.gymOrange)
+                    .padding(7)
+                    .background(Color.inputBackground)
+                    .clipShape(Circle())
+            }
+            .accessibilityLabel("Add alternate exercise")
             if exercise.allDone {
                 Image(systemName: "checkmark.circle.fill")
                     .foregroundStyle(Color.completedGreen)

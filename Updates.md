@@ -275,3 +275,95 @@ The weight and reps fields use `.decimalPad` / `.numberPad` keyboards, which hav
 - A **Done** button sits above the keyboard — one tap dismisses it (active workout *and* template editor)
 - Any scroll of the list dismisses the keyboard immediately
 - No more accidental workout-minimize when trying to close the keyboard
+
+---
+
+### Feature: Workout Template Rotation with "Next Up" Suggestion on Home
+
+**Files changed:** `GymTracker/Models.swift`, `GymTracker/TemplatesView.swift`, `GymTracker/ContentView.swift`
+
+**Problem:**
+Many users run a fixed cycle of a few main templates (e.g. Push → Pull → Legs) while keeping other one-off templates (Cardio, Mobility) on the side. The app had no concept of order: the Home "Quick Start" simply listed every template by creation date, so there was no answer to "which workout am I supposed to do next?" The user had to remember where they were in their rotation each session.
+
+**Fix:**
+Added a curated, ordered **rotation** that a user opts templates into, and surfaced the next template on the Home screen based on workout history.
+
+*Data model (`Models.swift`):*
+Added `rotationOrder: Int = 0` to `WorkoutTemplate` (`0` = not in rotation, `1+` = position in the cycle) plus an `isInRotation` computed flag. The property is additive with a default, so existing stores load without a `SchemaMigrationPlan`.
+
+*Templates screen (`TemplatesView.swift`):*
+Each `TemplateCard` gained a rotation pill/menu — labeled "Not in rotation" or "Rotation N" — backed by a `Picker` offering **None** or **Position 1…N**. `TemplatesView` passes the current `rotationCount` and a `setRotation(_:to:)` callback. `setRotation` inserts the template at the chosen 1-based slot and **renumbers the whole rotation contiguously**, so positions stay unique and gap-free after any add/move/remove. The card list `@Query` stays sorted by `createdAt` (display order is independent of rotation order).
+
+*Home screen (`ContentView.swift`):*
+`HomeView` derives three values from its existing `templates` and `logs` queries: `rotation` (in-rotation templates sorted by `rotationOrder` then `createdAt`), `otherTemplates`, and `nextTemplate`. `nextTemplate` finds the most recent `WorkoutLog` whose `templateId` is in the rotation, returns the following template (wrapping at the end), and falls back to the first in the cycle when there is no rotation history — non-rotation workouts are ignored so a one-off Cardio session doesn't reset the cycle. `quickStart` was rewritten into three sections: a prominent fully-orange **Next Up** card, a **Rotation** list in order, and an **Other Templates** list (non-rotation templates, still quick-startable). When nothing is in the rotation, the others list keeps the original "Quick Start" header so behavior degrades cleanly. The rotation/other rows reuse the same `.cardStyle()` treatment as the Recent Workouts entries (bold name, secondary count line, muted exercise list, small orange play accent) so they flow with the rest of the screen. The Home "Recent Workouts" section was also trimmed from the last 3 entries to just the most recent one.
+
+**Behavior before fix:**
+- Home Quick Start listed up to 4 templates by creation date with no order or "next" concept
+- No way to mark which templates form a cycle or which one comes next
+
+**Behavior after fix:**
+- On the Templates screen, assign positions 1/2/3… to the templates that form your cycle; leave others as "Not in rotation"
+- Home shows a standout **Next Up** card for the next template in the cycle, the full rotation in order below it, then any other templates
+- Completing a rotation workout advances Next Up to the following template; after the last it wraps back to the first
+- Completing a non-rotation workout leaves Next Up where the last rotation workout left it
+- With no rotation set up, Home behaves like before (single "Quick Start" list)
+- Recent Workouts now shows only the most recent session
+
+---
+
+### Feature: Add Alternate Exercise Mid-Workout (persisted to the template)
+
+**Files changed:** `GymTracker/ActiveWorkoutState.swift`, `GymTracker/ActiveWorkoutView.swift`
+
+**Problem:**
+Alternate exercises (swipeable fallbacks on an exercise card) could only be configured up-front in the template editor. If a machine was taken mid-session, there was no way to add a new alternate on the fly — you were stuck with whatever was pre-configured.
+
+**Fix:**
+Added an "add alternate" button to the top-right corner of every exercise card in the active workout, and made the new alternate save permanently to the template.
+
+*State (`ActiveWorkoutState.swift`):*
+Added `addAlternate(exIndex:info:)`, which appends a new `ActiveExerciseVariant` to the exercise and sets `currentVariantIndex` to it (auto-switching the card to the new alternate so the user can log it immediately). It mirrors how `init` builds alternative variants.
+
+*UI + persistence (`ActiveWorkoutView.swift`):*
+`ExerciseCard` gained an always-visible top-right `plus.rectangle.on.rectangle` button (styled like the existing swap badge) wired to a new `onAddAlternate` closure. The parent presents a per-exercise `ExercisePickerView` via `.sheet(item:)` (keyed by a small `AltTarget` wrapper), excluding the exercise's current variant IDs so duplicates can't be added. `addAlternateAndPersist(exIndex:info:)` adds the variant in-memory and — when the exercise maps to a `TemplateExercise` (matched by primary `exerciseId`, the same pattern as `finishWorkout`) — appends the alternate's ID to `te.alternatives` and saves, so it's there next session. Exercises added mid-workout (not part of the template) get a session-only alternate, since there's nothing to persist to.
+
+**Behavior before fix:**
+- Alternates could only be set up in the template editor; no mid-workout way to add one
+
+**Behavior after fix:**
+- Every exercise card shows a top-right "add alternate" button during a workout
+- Tapping it opens the exercise picker (excluding the current variants); choosing one adds it and immediately swipes the card to the new alternate
+- For template-backed exercises the alternate is saved to the template permanently; for mid-workout-added exercises it's session-only
+
+---
+
+### Feature: Per-Alternative Weight & Reps (own targets instead of inheriting the primary)
+
+**Files changed:** `GymTracker/Models.swift`, `GymTracker/TemplatesView.swift`, `GymTracker/ActiveWorkoutState.swift`, `GymTracker/ContentView.swift`
+
+**Problem:**
+Alternate exercises were stored as just a list of exercise IDs (`TemplateExercise.alternatives: [String]`) with no set data of their own. At workout start every alternate cloned the **primary's** weight/reps, so an alternate that's naturally heavier/lighter (e.g. dumbbell vs. barbell) always showed the wrong targets, with no way to give it its own.
+
+**Fix:**
+Gave each alternate its own persisted set targets (weight/reps), settable in the template editor and auto-captured for alternates added mid-workout. Each alternate mirrors the primary's **set count** but carries its own values.
+
+*Data model (`Models.swift`):*
+Added a new `@Model TemplateAltSet` (`altExerciseId`, `targetWeight`, `targetReps`, `sortIndex`, back-ref to `TemplateExercise`) and an `altSets` cascade relationship + `altSetsFor(_:)` helper on `TemplateExercise`. Additive (new model + to-many relationship with empty default) → existing stores migrate without a `SchemaMigrationPlan`. The `alternatives: [String]` list is kept for ordered membership.
+
+*Template editor (`TemplatesView.swift`):*
+`EditableExercise.alternatives` changed from `[String]` to `[EditableAlternative]` (each carrying its own `sets`). The Alternatives section was redesigned from chips into sub-cards, each with its own per-set weight/reps fields (`AltTargetField`, a string-backed field that shows blank when the value is 0). New alternates start blank; an `onChange(of: exercise.sets.count)` keeps every alternate's set count locked to the primary. Loading an existing template reads stored `altSets`; legacy alternates with none pre-fill from the primary's values so opening + saving stays a no-op. `save()` writes both the `[String]` membership and the `TemplateAltSet` rows; `hasUnsavedChanges` compares alternate membership by `exerciseId`.
+
+*Active workout (`ActiveWorkoutState.swift`):*
+`init` now builds each alternate variant from its own stored `altSets` (per set index, count = primary's), falling back to the primary's values for legacy alternates with none. `addAlternate` (mid-workout) now creates **blank** (0/0) sets matching the primary's count instead of cloning the primary's weights.
+
+*Finish (`ContentView.swift`):*
+`finishWorkout` now persists each alternate's entered weight/reps into the template as `TemplateAltSet` rows — but **only** for alternates that have no stored sets yet (i.e. added mid-workout). Editor-defined alternates are never overwritten by a workout (consistent with how the primary's template targets aren't auto-updated).
+
+**Behavior before fix:**
+- Alternates always inherited the primary's weight/reps at workout start; no way to give them their own
+
+**Behavior after fix:**
+- Template editor: each alternate shows its own set rows (matching the primary's count) with editable weight/reps; new ones start blank
+- During a workout, swiping to an alternate shows its own targets, not the primary's
+- An alternate added mid-workout starts blank; the weight/reps you enter are saved to the template when you finish, so it's remembered next time
+- Existing/legacy alternates keep their current effective behavior (fall back to the primary) until you give them their own values

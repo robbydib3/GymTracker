@@ -8,15 +8,19 @@ final class WorkoutTemplate {
     var id: String
     var name: String
     var createdAt: Date
+    var rotationOrder: Int = 0   // 0 = not in rotation; 1+ = position in the cycle
 
     @Relationship(deleteRule: .cascade, inverse: \TemplateExercise.template)
     var exercises: [TemplateExercise] = []
 
-    init(id: String = UUID().uuidString, name: String, createdAt: Date = .now) {
+    init(id: String = UUID().uuidString, name: String, createdAt: Date = .now, rotationOrder: Int = 0) {
         self.id = id
         self.name = name
         self.createdAt = createdAt
+        self.rotationOrder = rotationOrder
     }
+
+    var isInRotation: Bool { rotationOrder > 0 }
 
     var sortedExercises: [TemplateExercise] {
         exercises.sorted { $0.sortIndex < $1.sortIndex }
@@ -44,6 +48,11 @@ final class TemplateExercise {
     @Relationship(deleteRule: .cascade, inverse: \TemplateSet.exercise)
     var sets: [TemplateSet] = []
 
+    // Per-alternative set targets (weight/reps), tagged by the alternative's
+    // exerciseId. Empty for legacy alternatives → they fall back to the primary.
+    @Relationship(deleteRule: .cascade, inverse: \TemplateAltSet.exercise)
+    var altSets: [TemplateAltSet] = []
+
     var template: WorkoutTemplate?
 
     init(
@@ -63,6 +72,11 @@ final class TemplateExercise {
     var sortedSets: [TemplateSet] {
         sets.sorted { $0.sortIndex < $1.sortIndex }
     }
+
+    /// Stored sets for one alternative (by exerciseId), in set order.
+    func altSetsFor(_ altId: String) -> [TemplateAltSet] {
+        altSets.filter { $0.altExerciseId == altId }.sorted { $0.sortIndex < $1.sortIndex }
+    }
 }
 
 @Model
@@ -74,6 +88,23 @@ final class TemplateSet {
     var exercise: TemplateExercise?
 
     init(targetWeight: Double = 0, targetReps: Int = 10, sortIndex: Int = 0) {
+        self.targetWeight = targetWeight
+        self.targetReps = targetReps
+        self.sortIndex = sortIndex
+    }
+}
+
+@Model
+final class TemplateAltSet {
+    var altExerciseId: String   // which alternative (exerciseId) this set belongs to
+    var targetWeight: Double
+    var targetReps: Int
+    var sortIndex: Int
+
+    var exercise: TemplateExercise?
+
+    init(altExerciseId: String, targetWeight: Double = 0, targetReps: Int = 0, sortIndex: Int = 0) {
+        self.altExerciseId = altExerciseId
         self.targetWeight = targetWeight
         self.targetReps = targetReps
         self.sortIndex = sortIndex

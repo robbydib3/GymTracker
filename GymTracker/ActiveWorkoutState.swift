@@ -85,11 +85,25 @@ final class ActiveWorkoutState {
             let allIds = [te.exerciseId] + te.alternatives
             let variants = allIds.enumerated().map { idx, id in
                 let prior = prevSets[id] ?? []
+                // Alternatives use their own stored sets when present; otherwise
+                // (primary, or a legacy alternative with none) fall back to the
+                // primary's targets. Set count always matches the primary.
+                let ownAltSets = idx == 0 ? [] : te.altSetsFor(id)
                 let variantSets = templateSets.enumerated().map { setIdx, ts in
                     let prev = prior.indices.contains(setIdx) ? prior[setIdx] : nil
+                    let weight: Double
+                    let reps:   Int
+                    if idx == 0 || ownAltSets.isEmpty {
+                        weight = ts.targetWeight
+                        reps   = ts.targetReps
+                    } else {
+                        let a = ownAltSets.indices.contains(setIdx) ? ownAltSets[setIdx] : nil
+                        weight = a?.targetWeight ?? 0
+                        reps   = a?.targetReps   ?? 0
+                    }
                     return ActiveSet(
-                        weight:         ts.targetWeight,
-                        reps:           ts.targetReps,
+                        weight:         weight,
+                        reps:           reps,
                         previousWeight: prev?.weight,
                         previousReps:   prev?.reps
                     )
@@ -161,6 +175,18 @@ final class ActiveWorkoutState {
 
     func updateNotes(exIndex: Int, variantIndex: Int, to value: String) {
         exercises[exIndex].variants[variantIndex].notes = value
+    }
+
+    /// Adds a new alternate variant to an exercise mid-workout and switches to it.
+    /// Sets start blank (0/0) — the user fills them in; matches the primary's count.
+    /// Entered values are persisted to the template's altSets when the workout finishes.
+    func addAlternate(exIndex: Int, info: ExerciseInfo) {
+        let count = max(1, exercises[exIndex].variants.first?.sets.count ?? 1)
+        let newSets = (0..<count).map { _ in ActiveSet(weight: 0, reps: 0) }
+        exercises[exIndex].variants.append(
+            ActiveExerciseVariant(exerciseId: info.id, exerciseName: info.name, sets: newSets)
+        )
+        exercises[exIndex].currentVariantIndex = exercises[exIndex].variants.count - 1
     }
 
     func addExercise(_ info: ExerciseInfo) {
