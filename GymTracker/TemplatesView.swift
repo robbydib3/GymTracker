@@ -15,7 +15,13 @@ struct EditableExercise: Identifiable {
     var restSeconds  = 90
     var notes        = ""
     var sets:       [EditableSet]
-    var alternatives: [String] = []
+    var alternatives: [EditableAlternative] = []
+}
+
+struct EditableAlternative: Identifiable {
+    var id          = UUID()
+    var exerciseId:  String
+    var sets:       [EditableSet]   // own weight/reps; count mirrors the primary
 }
 
 // MARK: - Templates List
@@ -43,11 +49,13 @@ struct TemplatesView: View {
                         LazyVStack(spacing: 12) {
                             ForEach(templates) { template in
                                 TemplateCard(
-                                    template: template,
-                                    unit:     unit,
-                                    onStart:  { onStart(template) },
-                                    onEdit:   { editorTemplate = template; showEditor = true },
-                                    onDelete: { delete(template) }
+                                    template:      template,
+                                    unit:          unit,
+                                    rotationCount: rotationCount,
+                                    onStart:       { onStart(template) },
+                                    onEdit:        { editorTemplate = template; showEditor = true },
+                                    onDelete:      { delete(template) },
+                                    onSetRotation: { setRotation(template, to: $0) }
                                 )
                             }
                         }
@@ -99,8 +107,30 @@ struct TemplatesView: View {
         }
     }
 
+    private var rotationCount: Int {
+        templates.filter(\.isInRotation).count
+    }
+
     private func delete(_ template: WorkoutTemplate) {
         modelContext.delete(template)
+        try? modelContext.save()
+    }
+
+    // Assigns a 1-based rotation position (0 = remove), then renumbers the
+    // rotation contiguously so positions stay unique and gap-free.
+    private func setRotation(_ template: WorkoutTemplate, to position: Int) {
+        var ordered = templates
+            .filter { $0.isInRotation && $0.id != template.id }
+            .sorted { ($0.rotationOrder, $0.createdAt) < ($1.rotationOrder, $1.createdAt) }
+
+        if position > 0 {
+            ordered.insert(template, at: min(position - 1, ordered.count))
+        } else {
+            template.rotationOrder = 0
+        }
+        for (i, t) in ordered.enumerated() {
+            t.rotationOrder = i + 1
+        }
         try? modelContext.save()
     }
 
@@ -117,13 +147,20 @@ struct TemplatesView: View {
 // MARK: - Template Card
 
 private struct TemplateCard: View {
-    let template: WorkoutTemplate
-    let unit:     String
-    let onStart:  () -> Void
-    let onEdit:   () -> Void
-    let onDelete: () -> Void
+    let template:      WorkoutTemplate
+    let unit:          String
+    let rotationCount: Int
+    let onStart:       () -> Void
+    let onEdit:        () -> Void
+    let onDelete:      () -> Void
+    let onSetRotation: (Int) -> Void
 
     @State private var showDeleteAlert = false
+
+    // Highest position selectable: append slot when not yet in the rotation.
+    private var maxPosition: Int {
+        template.isInRotation ? max(rotationCount, 1) : rotationCount + 1
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -157,6 +194,8 @@ private struct TemplateCard: View {
                 }
             }
 
+            rotationPicker
+
             if !template.exerciseNames.isEmpty {
                 Text(template.exerciseNames)
                     .font(.caption)
@@ -179,6 +218,32 @@ private struct TemplateCard: View {
         .alert("Delete \"\(template.name)\"?", isPresented: $showDeleteAlert) {
             Button("Delete", role: .destructive, action: onDelete)
             Button("Cancel", role: .cancel) {}
+        }
+    }
+
+    private var rotationPicker: some View {
+        Menu {
+            Picker("Rotation", selection: Binding(
+                get: { template.rotationOrder },
+                set: { onSetRotation($0) }
+            )) {
+                Text("None").tag(0)
+                ForEach(1...maxPosition, id: \.self) { pos in
+                    Text("Position \(pos)").tag(pos)
+                }
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "arrow.triangle.2.circlepath")
+                    .font(.system(size: 11, weight: .semibold))
+                Text(template.isInRotation ? "Rotation \(template.rotationOrder)" : "Not in rotation")
+                    .font(.caption.weight(.semibold))
+            }
+            .foregroundStyle(template.isInRotation ? Color.gymOrange : Color.textMuted)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(Color.inputBackground)
+            .clipShape(Capsule())
         }
     }
 }
@@ -204,8 +269,8 @@ struct TemplateEditorView: View {
             let originalIds  = t.sortedExercises.map(\.exerciseId)
             let originalAlts = t.sortedExercises.map(\.alternatives)
             return name != t.name
-                || exercises.map(\.exerciseId)   != originalIds
-                || exercises.map(\.alternatives) != originalAlts
+                || exercises.map(\.exerciseId)                       != originalIds
+                || exercises.map { $0.alternatives.map(\.exerciseId) } != originalAlts
         } else {
             return !name.trimmingCharacters(in: .whitespaces).isEmpty || !exercises.isEmpty
         }
@@ -223,14 +288,32 @@ struct TemplateEditorView: View {
         self.onAddCustom     = onAddCustom
         _name      = State(initialValue: template?.name ?? "")
         _exercises = State(initialValue: template?.sortedExercises.map { te in
-            EditableExercise(
+            let primarySets = te.sortedSets
+            return EditableExercise(
                 exerciseId:   te.exerciseId,
                 restSeconds:  te.restSeconds,
                 notes:        te.notes,
-                sets:         te.sortedSets.map { ts in
+                sets:         primarySets.map { ts in
                     EditableSet(targetWeight: ts.targetWeight, targetReps: ts.targetReps)
                 },
-                alternatives: te.alternatives
+                alternatives: te.alternatives.map { altId in
+                    let stored = te.altSetsFor(altId)
+                    let sets = (0..<max(primarySets.count, 1)).map { i -> EditableSet in
+                        if !stored.isEmpty {
+                            // Alternative has its own saved sets
+                            return stored.indices.contains(i)
+                                ? EditableSet(targetWeight: stored[i].targetWeight, targetReps: stored[i].targetReps)
+                                : EditableSet(targetWeight: 0, targetReps: 0)
+                        } else if primarySets.indices.contains(i) {
+                            // Legacy alternative (no saved sets) → preserve its current
+                            // effective values (the primary's) so opening + saving is a no-op
+                            return EditableSet(targetWeight: primarySets[i].targetWeight, targetReps: primarySets[i].targetReps)
+                        } else {
+                            return EditableSet(targetWeight: 0, targetReps: 0)
+                        }
+                    }
+                    return EditableAlternative(exerciseId: altId, sets: sets)
+                }
             )
         } ?? [])
     }
@@ -338,7 +421,7 @@ struct TemplateEditorView: View {
                 restSeconds:  editEx.restSeconds,
                 notes:        editEx.notes,
                 sortIndex:    i,
-                alternatives: editEx.alternatives
+                alternatives: editEx.alternatives.map(\.exerciseId)
             )
             modelContext.insert(te)
             t.exercises.append(te)
@@ -351,6 +434,20 @@ struct TemplateEditorView: View {
                 )
                 modelContext.insert(ts)
                 te.sets.append(ts)
+            }
+
+            // Per-alternative set targets
+            for alt in editEx.alternatives {
+                for (j, editSet) in alt.sets.enumerated() {
+                    let altSet = TemplateAltSet(
+                        altExerciseId: alt.exerciseId,
+                        targetWeight:  editSet.targetWeight,
+                        targetReps:    editSet.targetReps,
+                        sortIndex:     j
+                    )
+                    modelContext.insert(altSet)
+                    te.altSets.append(altSet)
+                }
             }
         }
 
@@ -488,23 +585,47 @@ private struct EditableExerciseCard: View {
         }
         .padding(14)
         .cardStyle()
+        .onChange(of: exercise.sets.count) { _, newCount in
+            syncAlternativeSetCounts(to: newCount)
+        }
         .sheet(isPresented: $showAltPicker) {
             ExercisePickerView(
                 customExercises: customExercises,
-                exclude:         [exercise.exerciseId] + exercise.alternatives,
+                exclude:         [exercise.exerciseId] + exercise.alternatives.map(\.exerciseId),
                 onSelect: { info in
-                    exercise.alternatives.append(info.id)
+                    addAlternative(info.id)
                 },
                 onAddCustom: { name, cat in
                     let info = onAddCustom(name, cat)
-                    exercise.alternatives.append(info.id)
+                    addAlternative(info.id)
                 }
             )
         }
     }
 
+    // New alternatives start with blank sets matching the primary's count.
+    private func addAlternative(_ id: String) {
+        let count = max(exercise.sets.count, 1)
+        exercise.alternatives.append(
+            EditableAlternative(exerciseId: id, sets: (0..<count).map { _ in EditableSet(targetWeight: 0, targetReps: 0) })
+        )
+    }
+
+    // Keep every alternative's set count in lock-step with the primary.
+    private func syncAlternativeSetCounts(to count: Int) {
+        let target = max(count, 1)
+        for i in exercise.alternatives.indices {
+            let cur = exercise.alternatives[i].sets.count
+            if cur < target {
+                exercise.alternatives[i].sets.append(contentsOf: (cur..<target).map { _ in EditableSet(targetWeight: 0, targetReps: 0) })
+            } else if cur > target {
+                exercise.alternatives[i].sets.removeLast(cur - target)
+            }
+        }
+    }
+
     private var alternativesSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 4) {
                 Image(systemName: "rectangle.stack")
                     .font(.caption2)
@@ -515,44 +636,109 @@ private struct EditableExerciseCard: View {
             }
             .foregroundStyle(Color.textSecondary)
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    ForEach(exercise.alternatives, id: \.self) { altId in
-                        HStack(spacing: 4) {
-                            Text(ExerciseData.name(for: altId))
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(Color.textPrimary)
-                            Button {
-                                exercise.alternatives.removeAll { $0 == altId }
-                            } label: {
-                                Image(systemName: "xmark")
-                                    .font(.system(size: 9, weight: .bold))
-                                    .foregroundStyle(Color.destructiveRed)
-                            }
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                        .background(Color.inputBackground)
-                        .clipShape(Capsule())
-                        .overlay(Capsule().stroke(Color.inputBorder, lineWidth: 1))
-                    }
+            ForEach($exercise.alternatives) { $alt in
+                alternativeCard($alt)
+            }
 
-                    Button { showAltPicker = true } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "plus")
-                            Text("Add Alternative")
-                        }
-                        .font(.caption.weight(.semibold))
+            Button { showAltPicker = true } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "plus")
+                    Text("Add Alternative")
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Color.gymOrange)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .overlay(
+                    Capsule().stroke(Color.gymOrange, style: StrokeStyle(lineWidth: 1, dash: [4]))
+                )
+            }
+        }
+    }
+
+    private func alternativeCard(_ alt: Binding<EditableAlternative>) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(ExerciseData.name(for: alt.wrappedValue.exerciseId))
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(Color.textPrimary)
+                Spacer()
+                Button {
+                    exercise.alternatives.removeAll { $0.id == alt.wrappedValue.id }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(Color.destructiveRed)
+                }
+            }
+
+            // Column headers
+            HStack(spacing: 6) {
+                Text("#").frame(width: 20)
+                Text("TARGET \(unit.uppercased())").frame(maxWidth: .infinity)
+                Text("TARGET REPS").frame(maxWidth: .infinity)
+            }
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(Color.textMuted)
+
+            ForEach(Array(alt.wrappedValue.sets.enumerated()), id: \.element.id) { idx, _ in
+                HStack(spacing: 6) {
+                    Text("\(idx + 1)")
+                        .font(.caption.bold())
                         .foregroundStyle(Color.gymOrange)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .overlay(
-                            Capsule().stroke(Color.gymOrange, style: StrokeStyle(lineWidth: 1, dash: [4]))
-                        )
-                    }
+                        .frame(width: 20)
+                    AltTargetField(value: alt.sets[idx].targetWeight, placeholder: "0")
+                    AltTargetField(value: alt.sets[idx].targetReps,   placeholder: "0")
                 }
             }
         }
+        .padding(10)
+        .background(Color.rowBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.inputBorder, lineWidth: 1))
+    }
+}
+
+// A weight/reps field that shows blank when the value is 0 (string-backed).
+private struct AltTargetField: View {
+    let placeholder: String
+    @Binding private var weight: Double
+    @Binding private var reps: Int
+    private let isDecimal: Bool
+    @State private var text = ""
+
+    init(value: Binding<Double>, placeholder: String) {
+        _weight = value
+        _reps = .constant(0)
+        self.isDecimal = true
+        self.placeholder = placeholder
+    }
+
+    init(value: Binding<Int>, placeholder: String) {
+        _reps = value
+        _weight = .constant(0)
+        self.isDecimal = false
+        self.placeholder = placeholder
+    }
+
+    var body: some View {
+        TextField(placeholder, text: $text)
+            .keyboardType(isDecimal ? .decimalPad : .numberPad)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 6)
+            .background(Color.inputBackground)
+            .foregroundStyle(Color.textPrimary)
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.inputBorder, lineWidth: 1))
+            .onAppear {
+                if isDecimal { text = weight == 0 ? "" : String(format: "%g", weight) }
+                else         { text = reps   == 0 ? "" : "\(reps)" }
+            }
+            .onChange(of: text) { _, newVal in
+                if isDecimal { weight = Double(newVal) ?? 0 }
+                else         { reps   = Int(newVal)    ?? 0 }
+            }
     }
 }
 
